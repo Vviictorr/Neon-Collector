@@ -11,8 +11,50 @@
   <!-- Phosphor Icons (Alternativa ligera y moderna a Lucide para HTML) -->
   <script src="https://unpkg.com/@phosphor-icons/web"></script>
 
-  <!-- PWA Manifest Link (Se generará dinámicamente, pero dejamos el tag preparado) -->
-  <link id="manifest-link" rel="manifest" href="">
+  <!-- PWA: manifiesto real en archivo, para que el navegador la reconozca
+       como app instalable y abra solo la app, sin barra del navegador -->
+  <link rel="manifest" href="manifest.json">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <meta name="theme-color" content="#050510">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <script src="app-core.js"></script>
+  <script>
+    // Captura temprana: el evento de instalación puede llegar antes de que
+    // Firebase termine de cargar; si no se guarda aquí, se pierde.
+    window.__deferredInstallPrompt = null;
+    window.addEventListener('beforeinstallprompt', function (e) {
+      e.preventDefault();
+      window.__deferredInstallPrompt = e;
+      if (window.__refreshInstallButton) window.__refreshInstallButton();
+    });
+    window.addEventListener('appinstalled', function () {
+      window.__deferredInstallPrompt = null;
+      if (window.__refreshInstallButton) window.__refreshInstallButton();
+    });
+
+    // Service worker network-first: la versión nueva gana a la caché.
+    // En file:// (ZIP descargado) no se registra y la app funciona igual.
+    if ('serviceWorker' in navigator && location.protocol.indexOf('http') === 0) {
+      var hadController = !!navigator.serviceWorker.controller;
+      var reloadedForUpdate = false;
+      navigator.serviceWorker.addEventListener('controllerchange', function () {
+        if (!hadController || reloadedForUpdate) return;
+        reloadedForUpdate = true;
+        location.reload();
+      });
+      window.addEventListener('load', function () {
+        navigator.serviceWorker.register('./sw.js').then(function (reg) {
+          reg.update();
+          document.addEventListener('visibilitychange', function () {
+            if (document.visibilityState === 'visible') reg.update();
+          });
+        }).catch(function () { /* sin service worker la app sigue funcionando */ });
+      });
+    }
+  </script>
 
   <style>
     /* Configuraciones de Tailwind y CSS Personalizado */
@@ -126,19 +168,34 @@
           <i class="ph ph-sign-out text-xl"></i>
         </button>
 
-        <!-- Botón de Instalación PWA (Oculto por defecto) -->
-        <button 
+        <!-- Botón de instalación: siempre visible, con su estado -->
+        <button
           id="install-btn"
-          class="hidden-force items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-purple-600/80 to-cyan-500/80 hover:from-purple-500 hover:to-cyan-400 border border-white/20 rounded-xl text-white font-bold shadow-[0_0_15px_rgba(0,229,255,0.4)] hover:shadow-[0_0_25px_rgba(0,229,255,0.7)] transition-all animate-pulse"
+          type="button"
+          class="flex items-center gap-2 px-4 py-2.5 bg-gradient-to-r from-purple-600/80 to-cyan-500/80 hover:from-purple-500 hover:to-cyan-400 border border-white/20 rounded-xl text-white font-bold shadow-[0_0_15px_rgba(0,229,255,0.4)] hover:shadow-[0_0_25px_rgba(0,229,255,0.7)] transition-all"
         >
           <i class="ph ph-download-simple text-lg"></i>
-          <span class="text-sm hidden sm:inline">Instalar</span>
+          <span id="install-btn-label" class="text-sm">Instalar app</span>
         </button>
       </div>
     </header>
 
     <!-- Contenido Dinámico (Se inyecta por JS) -->
     <main id="main-content" class="flex-1 w-full"></main>
+
+    <!-- Pie: copia de seguridad y versión -->
+    <footer class="mt-12 pt-6 border-t border-white/10 flex flex-col sm:flex-row items-center justify-between gap-4">
+      <div class="flex flex-wrap justify-center gap-3">
+        <button type="button" onclick="window.exportBackup()" class="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 hover:border-cyan-400/50 text-gray-200 rounded-xl flex items-center gap-2 transition-all text-sm">
+          <i class="ph ph-download-simple"></i> Exportar copia
+        </button>
+        <button type="button" onclick="document.getElementById('backup-file').click()" class="px-4 py-2 bg-white/5 hover:bg-white/10 border border-white/10 hover:border-purple-400/50 text-gray-200 rounded-xl flex items-center gap-2 transition-all text-sm">
+          <i class="ph ph-upload-simple"></i> Importar copia
+        </button>
+        <input id="backup-file" type="file" accept="application/json,.json" class="hidden-force" />
+      </div>
+      <p class="text-xs text-gray-500">Versión de la app: <span id="app-version-label" class="font-bold text-gray-300">Neon Collector v1 · 11 dic 2026</span></p>
+    </footer>
 
   </div>
 
@@ -213,12 +270,24 @@
   </div>
 
 
+  <!-- Modal: aviso genérico (instalación y copia de seguridad) -->
+  <div id="modal-info" class="hidden-force fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/80 glass-modal transition-opacity">
+    <div class="w-full max-w-md bg-[#0f172a]/90 border border-white/20 shadow-[0_0_40px_rgba(0,229,255,0.1)] p-6 rounded-2xl">
+      <div class="flex justify-between items-center mb-4">
+        <h3 id="modal-info-title" class="text-xl font-bold tracking-wide text-white">Aviso</h3>
+        <button onclick="closeModal('modal-info')" class="text-gray-400 hover:text-white transition-colors bg-white/5 p-1 rounded-full"><i class="ph ph-x text-xl"></i></button>
+      </div>
+      <div id="modal-info-body" class="text-gray-300 text-sm leading-relaxed"></div>
+      <div id="modal-info-actions" class="flex gap-3 mt-6"></div>
+    </div>
+  </div>
+
   <!-- SCRIPTS DE LÓGICA Y FIREBASE -->
   <script type="module">
     // Importaciones de Firebase v11 (ES Modules para navegador estático)
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import { getAuth, signInWithEmailAndPassword, createUserWithEmailAndPassword, signOut, onAuthStateChanged, signInWithCustomToken } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
-    import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, updateDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+    import { getFirestore, collection, onSnapshot, doc, setDoc, deleteDoc, updateDoc, getDocs } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     // Tu configuración exacta de Firebase
     const firebaseConfig = {
@@ -235,6 +304,43 @@
     const db = getFirestore(app);
     const appId = firebaseConfig.projectId;
 
+    // Navegación persistida: al recargar sigues donde estabas.
+    // Espejo global para restaurar antes del login y clave por usuario.
+    const savedNavPreAuth = window.NeonCore
+      ? window.NeonCore.parseNavState(localStorage.getItem(window.NeonCore.NAV_KEY))
+      : null;
+
+    function saveNavState() {
+      if (!window.NeonCore) return;
+      try {
+        const nav = JSON.stringify({
+          activeCollectionId: window.appState.activeCollectionId,
+          filterMode: window.appState.filterMode
+        });
+        localStorage.setItem(window.NeonCore.NAV_KEY, nav);
+        const uid = window.appState.user && window.appState.user.uid;
+        if (uid) localStorage.setItem(window.NeonCore.navKeyFor(uid), nav);
+      } catch (e) { /* localStorage no disponible: la app sigue igual */ }
+    }
+
+    function restoreNavForUser(uid) {
+      if (!window.NeonCore || !uid) return;
+      try {
+        const own = window.NeonCore.parseNavState(localStorage.getItem(window.NeonCore.navKeyFor(uid)));
+        if (own) {
+          window.appState.activeCollectionId = own.activeCollectionId;
+          window.appState.filterMode = own.filterMode;
+        }
+        saveNavState();
+      } catch (e) { /* sin navegación guardada se empieza en la lista */ }
+    }
+
+    window.addEventListener('pagehide', saveNavState);
+    window.addEventListener('beforeunload', saveNavState);
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') saveNavState();
+    });
+
     // ESTADO GLOBAL DE LA APLICACIÓN
     window.appState = {
       user: null,
@@ -242,8 +348,8 @@
       sections: [],
       items: [],
       ownedItems: new Set(), // Set de IDs de objetos que posee el usuario actual
-      activeCollectionId: null,
-      filterMode: 'all', // 'all', 'owned', 'missing'
+      activeCollectionId: savedNavPreAuth ? savedNavPreAuth.activeCollectionId : null,
+      filterMode: savedNavPreAuth ? savedNavPreAuth.filterMode : 'all', // 'all', 'owned', 'missing'
       deleteTarget: null, // { type, id, name }
       editTarget: null, // { type, id }
       targetSectionId: null, // Para saber dónde añadir el item nuevo
@@ -273,6 +379,7 @@
           logoutBtn.classList.remove('hidden-force');
           document.getElementById('user-email').innerText = user.email || 'Anónimo';
 
+          restoreNavForUser(user.uid);
           setupDatabaseListeners();
         } else {
           // No hay sesión
@@ -331,46 +438,183 @@
 
     // Cerrar sesión
     window.logout = async () => {
+      try { if (window.NeonCore) localStorage.removeItem(window.NeonCore.NAV_KEY); } catch (e) {}
       await signOut(auth);
     };
 
-    // Configuración de la PWA dinámica
-    function setupPWA() {
-      const svgIcon = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><rect width="512" height="512" fill="#050510" rx="100"/><circle cx="256" cy="256" r="200" fill="none" stroke="#00e5ff" stroke-width="40"/><circle cx="256" cy="256" r="120" fill="none" stroke="#a855f7" stroke-width="40"/></svg>`;
-      const iconUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgIcon)}`;
-      const manifest = {
-        name: "Neon Collector",
-        short_name: "Collector",
-        description: "Tu colección de objetos en neón",
-        start_url: ".",
-        display: "standalone",
-        theme_color: "#8b5cf6",
-        background_color: "#050510",
-        icons: [{ src: iconUrl, sizes: "512x512", type: "image/svg+xml", purpose: "any maskable" }]
-      };
-      
-      const blob = new Blob([JSON.stringify(manifest)], { type: 'application/json' });
-      document.getElementById('manifest-link').href = URL.createObjectURL(blob);
-
-      let deferredPrompt;
-      window.addEventListener('beforeinstallprompt', (e) => {
-        e.preventDefault();
-        deferredPrompt = e;
-        const installBtn = document.getElementById('install-btn');
-        installBtn.classList.remove('hidden-force');
-        installBtn.classList.add('flex');
-        
-        installBtn.onclick = async () => {
-          deferredPrompt.prompt();
-          const { outcome } = await deferredPrompt.userChoice;
-          if (outcome === 'accepted') {
-            installBtn.classList.add('hidden-force');
-            installBtn.classList.remove('flex');
-          }
-          deferredPrompt = null;
-        };
-      });
+    // Instalación como app: el manifiesto real vive en manifest.json y el
+    // evento beforeinstallprompt se captura en el script temprano del head.
+    function isStandaloneApp() {
+      return window.matchMedia('(display-mode: standalone)').matches
+        || window.matchMedia('(display-mode: fullscreen)').matches
+        || window.matchMedia('(display-mode: minimal-ui)').matches
+        || window.navigator.standalone === true;
     }
+
+    function showInfoModal(title, bodyHtml, actions) {
+      document.getElementById('modal-info-title').innerText = title;
+      document.getElementById('modal-info-body').innerHTML = bodyHtml;
+      const box = document.getElementById('modal-info-actions');
+      box.innerHTML = '';
+      (actions && actions.length ? actions : [{ label: 'Entendido', primary: true }]).forEach((action) => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.innerText = action.label;
+        btn.className = action.primary
+          ? 'flex-1 bg-gradient-to-r from-cyan-600 to-cyan-400 hover:from-cyan-500 hover:to-cyan-300 text-black font-bold py-3 rounded-xl transition-all'
+          : 'flex-1 bg-white/5 hover:bg-white/10 text-white font-medium py-3 rounded-xl transition-all border border-white/10';
+        btn.onclick = () => {
+          window.closeModal('modal-info');
+          if (action.onClick) action.onClick();
+        };
+        box.appendChild(btn);
+      });
+      window.openModal('modal-info');
+    }
+
+    function refreshInstallButton() {
+      const btn = document.getElementById('install-btn');
+      const label = document.getElementById('install-btn-label');
+      if (!btn || !label || !window.NeonCore) return;
+      const state = window.NeonCore.getInstallState({
+        isStandalone: isStandaloneApp(),
+        hasPrompt: !!window.__deferredInstallPrompt,
+        protocol: location.protocol
+      });
+      label.innerText = state === 'installed' ? 'App instalada' : 'Instalar app';
+      btn.classList.toggle('opacity-70', state === 'installed');
+    }
+    window.__refreshInstallButton = refreshInstallButton;
+
+    function setupPWA() {
+      const versionLabel = document.getElementById('app-version-label');
+      if (versionLabel && window.NeonCore) versionLabel.innerText = window.NeonCore.APP_VERSION;
+
+      const installBtn = document.getElementById('install-btn');
+      refreshInstallButton();
+      installBtn.onclick = async () => {
+        const state = window.NeonCore.getInstallState({
+          isStandalone: isStandaloneApp(),
+          hasPrompt: !!window.__deferredInstallPrompt,
+          protocol: location.protocol
+        });
+        if (state === 'installed') {
+          showInfoModal('Ya estás en la app',
+            '<p>Neon Collector ya está instalada y se está ejecutando como app, sin la barra del navegador.</p>');
+          return;
+        }
+        if (state === 'file') {
+          showInfoModal('Instalar Neon Collector',
+            '<p>Desde el archivo local no se puede instalar. Abre el enlace web de la app en Chrome y pulsa <strong class="text-white">Instalar app</strong>.</p>');
+          return;
+        }
+        if (state === 'ready' && window.__deferredInstallPrompt) {
+          const promptEvent = window.__deferredInstallPrompt;
+          window.__deferredInstallPrompt = null;
+          promptEvent.prompt();
+          await promptEvent.userChoice;
+          refreshInstallButton();
+          return;
+        }
+        showInfoModal('Instalar Neon Collector',
+          '<p>Para que entre solo a la app, sin la barra de Brave ni del navegador:</p>' +
+          '<ol class="list-decimal ml-5 mt-3 space-y-2">' +
+          '<li>Borra el acceso directo viejo de la pantalla de inicio, si lo tienes. No se convierte solo en app.</li>' +
+          '<li>Abre el enlace web en <strong class="text-white">Chrome</strong> (es el que mejor instala estas apps en Android).</li>' +
+          '<li>En el menú del navegador elige <strong class="text-white">«Instalar app»</strong>. No uses «Añadir a pantalla de inicio»: eso solo crea un acceso directo que sigue abriéndose en el navegador.</li>' +
+          '</ol>');
+      };
+    }
+
+    // COPIA DE SEGURIDAD: exporta colecciones, secciones, objetos y tu progreso.
+    window.exportBackup = async () => {
+      const user = window.appState.user;
+      if (!user) return;
+      try {
+        const ownedSnap = await getDocs(collection(db, 'artifacts', appId, 'users', user.uid, 'owned_items'));
+        const backup = {
+          app: 'neon-collector',
+          version: 1,
+          exportedAt: new Date().toISOString(),
+          collections: window.appState.collections,
+          sections: window.appState.sections,
+          items: window.appState.items,
+          ownedItems: ownedSnap.docs.map(d => ({ id: d.id, ownedAt: d.data().ownedAt || '' }))
+        };
+        const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = 'neon-collector-copia.json';
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+      } catch (err) {
+        console.error('Error exportando copia:', err);
+        showInfoModal('Copia de seguridad', '<p>No se pudo exportar la copia. Comprueba tu conexión e inténtalo otra vez.</p>');
+      }
+    };
+
+    async function importBackup(backup, mode) {
+      const user = window.appState.user;
+      if (!user) return;
+      const stripId = (docData) => { const copy = { ...docData }; delete copy.id; return copy; };
+      // La base global se fusiona siempre: nunca se borra, para no afectar a otros usuarios.
+      for (const col of backup.collections) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'collections', col.id), stripId(col), { merge: true });
+      }
+      for (const sec of backup.sections) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'sections', sec.id), stripId(sec), { merge: true });
+      }
+      for (const item of backup.items) {
+        await setDoc(doc(db, 'artifacts', appId, 'public', 'data', 'items', item.id), stripId(item), { merge: true });
+      }
+      if (mode === 'overwrite') {
+        const current = await getDocs(collection(db, 'artifacts', appId, 'users', user.uid, 'owned_items'));
+        const keep = new Set(backup.ownedItems.map(o => o.id));
+        for (const d of current.docs) {
+          if (!keep.has(d.id)) await deleteDoc(d.ref);
+        }
+      }
+      for (const owned of backup.ownedItems) {
+        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'owned_items', owned.id),
+          { ownedAt: owned.ownedAt || new Date().toISOString() }, { merge: true });
+      }
+    }
+
+    document.getElementById('backup-file').addEventListener('change', async (e) => {
+      const file = e.target.files && e.target.files[0];
+      e.target.value = '';
+      if (!file || !window.NeonCore) return;
+      let backup = null;
+      try {
+        backup = window.NeonCore.sanitizeBackup(JSON.parse(await file.text()));
+      } catch (err) { backup = null; }
+      if (!backup) {
+        showInfoModal('Copia de seguridad', '<p>Ese archivo no es una copia válida de Neon Collector.</p>');
+        return;
+      }
+      const summary = '<p>La copia trae <strong class="text-white">' + backup.collections.length + ' colecciones</strong>, ' +
+        '<strong class="text-white">' + backup.sections.length + ' secciones</strong>, ' +
+        '<strong class="text-white">' + backup.items.length + ' objetos</strong> y ' +
+        '<strong class="text-white">' + backup.ownedItems.length + ' objetos en tu progreso</strong>.</p>' +
+        '<p class="mt-3"><strong class="text-white">Fusionar</strong> añade lo que falte y conserva tu progreso actual. ' +
+        '<strong class="text-white">Sobrescribir</strong> deja tu progreso tal como está en la copia. ' +
+        'La base de datos global nunca se borra al importar, para no afectar a otros usuarios.</p>';
+      const run = async (mode) => {
+        try {
+          await importBackup(backup, mode);
+          showInfoModal('Copia de seguridad', '<p>Copia importada correctamente.</p>');
+        } catch (err) {
+          console.error('Error importando copia:', err);
+          showInfoModal('Copia de seguridad', '<p>No se pudo importar la copia. Comprueba tu conexión e inténtalo otra vez.</p>');
+        }
+      };
+      showInfoModal('Importar copia de seguridad', summary, [
+        { label: 'Cancelar' },
+        { label: 'Sobrescribir mi progreso', onClick: () => run('overwrite') },
+        { label: 'Fusionar', primary: true, onClick: () => run('merge') }
+      ]);
+    });
 
     function clearDatabaseListeners() {
       window.appState.listeners.forEach(unsub => unsub());
@@ -417,6 +661,19 @@
       }, (e) => console.error("Error owned:", e));
 
       window.appState.listeners.push(u1, u2, u3, u4);
+
+      // Si la colección restaurada al recargar ya no existe, volver a la lista.
+      // Se espera a que lleguen las cuatro suscripciones para no borrar el
+      // sitio guardado con una primera lectura vacía de la caché.
+      Promise.all([colRef, secRef, itmRef, ownedRef].map(ref => getDocs(ref).catch(() => null)))
+        .then(() => {
+          const activeId = window.appState.activeCollectionId;
+          if (activeId && !window.appState.collections.some(c => c.id === activeId)) {
+            window.appState.activeCollectionId = null;
+            saveNavState();
+            renderApp();
+          }
+        });
     }
 
     // Funciones de Escape HTML por seguridad
@@ -506,7 +763,7 @@
     function generateCollectionDetailHTML() {
       const { collections, sections, items, ownedItems, activeCollectionId, filterMode } = window.appState;
       const activeCol = collections.find(c => c.id === activeCollectionId);
-      if(!activeCol) { window.appState.activeCollectionId = null; return ''; }
+      if(!activeCol) { return generateCollectionsHTML(); }
 
       const colSections = sections.filter(s => s.collectionId === activeCollectionId);
       
@@ -662,16 +919,19 @@
     window.openCollection = (id) => {
       window.appState.activeCollectionId = id;
       window.appState.filterMode = 'all';
+      saveNavState();
       renderApp();
     };
 
     window.closeCollection = () => {
       window.appState.activeCollectionId = null;
+      saveNavState();
       renderApp();
     };
 
     window.setFilter = (mode) => {
       window.appState.filterMode = mode;
+      saveNavState();
       renderApp();
     };
 
@@ -855,6 +1115,7 @@
           }
           await deleteDoc(doc(db, 'artifacts', appId, 'public', 'data', 'collections', target.id));
           window.appState.activeCollectionId = null;
+          saveNavState();
         }
       } catch (err) {
         console.error("Error borrando:", err);
