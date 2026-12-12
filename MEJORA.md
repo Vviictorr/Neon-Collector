@@ -225,3 +225,61 @@ con un mensaje claro y el acceso con correo sigue funcionando.
    en tu copia sin que cambie la pública.
 4. Si quieres blindarlo de verdad, pegar las reglas de Firestore de
    arriba y activar Google en Authentication.
+
+## Arreglo v2.1 — 12 dic 2026
+
+Al entrar con su cuenta antigua, a Víctor le salía «No se han podido
+cargar tus colecciones privadas» y la pantalla quedaba tapada. Causa: las
+reglas actuales de Firestore no permiten la ruta nueva de la v2
+(`users/<uid>/private_*`) y cualquier error de datos se enseñaba como un
+bloqueo general. Marca «Neon Collector v2.1 · 12 dic 2026», caché
+`neon-collector-v2-1`. No necesita cuenta nueva ni tocar Firebase.
+
+### Arreglo
+
+- Las colecciones privadas viven ahora como documentos marcados dentro
+  del espacio personal que la app ya usaba desde la v1
+  (`artifacts/<projectId>/users/<uid>/owned_items`, documentos
+  `__neon_private__collections__<id>` etc. con campos
+  `__neonPrivateKind`/`__neonPrivateId`), separados del catálogo público
+  y del progreso (documentos sin marcar, id del objeto). Esa ruta es la
+  que sus reglas actuales ya permiten para su cuenta de siempre.
+- La ruta `private_*` de la v2 solo se intenta leer por si algo quedó
+  allí; si las reglas la deniegan se ignora en silencio y la app sigue
+  entera. Al editar/borrar una privada antigua, se escribe en la ruta
+  compatible y se intenta borrar la antigua sin que un denegado rompa nada.
+- Errores por zona: un fallo en privadas nunca tapa la app; las públicas
+  y el progreso se pintan desde el primer momento y solo queda un aviso
+  discreto ámbar con «Reintentar» en la zona privada. Reintentar vuelve a
+  suscribir todo.
+- Crear/editar/copiar/borrar privadas usa la ruta compatible; si una
+  escritura falla se enseña un aviso claro («No se ha guardado…»), nunca
+  un fallo silencioso.
+- Copia de seguridad: exportar no mete los documentos privados en el
+  progreso e importar sobrescribiendo el progreso nunca borra tus
+  colecciones privadas.
+- `firebaseConfig`, rutas públicas y campos existentes intactos; nadie
+  pierde datos y la cuenta antigua sigue valiendo.
+
+### Reglas opcionales (blindaje, no requisito)
+
+La app funciona sin tocar Firebase. Las reglas recomendadas de la Ronda 2
+siguen valiendo como blindaje en servidor (catálogo editable solo por su
+creador y espacio personal solo para su dueño); con la ruta compatible,
+el espacio personal incluye progreso y privadas bajo la misma regla de
+dueño. Pegarlas es opcional y conviene probarlas antes en el simulador
+de reglas de Firebase Console.
+
+### Pruebas
+
+- `node --check` OK en `app-core.js`, `sw.js` y el script inline.
+- Lógica pura en Node: separación progreso/privadas en `owned_items`,
+  ids privados ida y vuelta, unión con la ruta antigua mandando la
+  compatible, y regresión de plantillas/progreso/copia.
+- Servidor local 200 en todos los archivos, ninguno a 0 bytes.
+- Chromium real móvil y ordenador con Firebase simulado denegando la
+  ruta `private_*`: la app entra con la cuenta antigua, se ven públicas
+  y progreso, sin banner de bloqueo, y crear una privada funciona en la
+  ruta compatible. También con privadas funcionando.
+- **No probado:** Firestore real con las reglas de Víctor (sin sus
+  credenciales); la denegación se simuló tal como se vio en su captura.

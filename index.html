@@ -226,6 +226,11 @@
       <button type="button" onclick="window.retryData()" class="shrink-0 bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-white font-bold px-4 py-2 rounded-xl text-sm">Reintentar</button>
     </div>
 
+    <div id="private-notice" role="status" class="hidden-force mb-6 bg-amber-500/10 border border-amber-400/30 text-amber-100 rounded-2xl px-4 py-3 flex flex-col sm:flex-row gap-3 sm:items-center sm:justify-between">
+      <span class="text-sm">Tus colecciones privadas no se han podido cargar ahora mismo. Las públicas y tu progreso siguen disponibles.</span>
+      <button type="button" onclick="window.retryData()" class="shrink-0 bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/40 text-white font-bold px-4 py-2 rounded-xl text-sm">Reintentar</button>
+    </div>
+
     <!-- Contenido Dinámico (Se inyecta por JS) -->
     <main id="main-content" class="flex-1 w-full"></main>
     <div id="toast-box" class="fixed bottom-5 left-1/2 -translate-x-1/2 z-[80] w-[calc(100%-2rem)] max-w-md pointer-events-none"></div>
@@ -241,7 +246,7 @@
         </button>
         <input id="backup-file" type="file" accept="application/json,.json" class="hidden-force" />
       </div>
-      <p class="text-xs text-gray-500">Versión de la app: <span id="app-version-label" class="font-bold text-gray-300">Neon Collector v2 · 12 dic 2026</span></p>
+      <p class="text-xs text-gray-500">Versión de la app: <span id="app-version-label" class="font-bold text-gray-300">Neon Collector v2.1 · 12 dic 2026</span></p>
     </footer>
 
   </div>
@@ -476,14 +481,39 @@
     const progressOf = (itemId) => Core.progressOf(window.appState.progress, itemId);
     const isOwner = (docData) => !docData.createdBy || docData.createdBy === uid();
     const visibleCollections = () => window.appState.collections.filter(c => Core.isCollectionVisible(c, uid()));
-    // Públicas: catálogo compartido. Privadas: espacio personal del dueño en
-    // Firestore (users/<uid>/private_*), separadas del catálogo público.
+    // Públicas: catálogo compartido. Privadas: documentos marcados dentro
+    // del espacio personal que la v1 ya usaba (users/<uid>/owned_items),
+    // separados del catálogo público y de tu progreso. Así funcionan con
+    // las reglas actuales de Firestore, sin que nadie toque Firebase.
+    // La ruta private_* de la v2 solo se lee por si algo quedó allí.
+    const personalCollection = () => collection(db, 'artifacts', appId, 'users', uid(), 'owned_items');
+    const legacyPrivateCollection = (name) => collection(db, 'artifacts', appId, 'users', uid(), 'private_' + name);
     const catalogCollection = (name, scope) => scope === 'private'
-      ? collection(db, 'artifacts', appId, 'users', uid(), 'private_' + name)
+      ? personalCollection()
       : collection(db, 'artifacts', appId, 'public', 'data', name);
     const catalogDoc = (name, id, scope) => scope === 'private'
-      ? doc(db, 'artifacts', appId, 'users', uid(), 'private_' + name, id)
+      ? doc(db, 'artifacts', appId, 'users', uid(), 'owned_items', Core.privateDocId(name, id))
       : doc(db, 'artifacts', appId, 'public', 'data', name, id);
+    const legacyPrivateDoc = (name, id) => doc(db, 'artifacts', appId, 'users', uid(), 'private_' + name, id);
+    // Referencia nueva con id lógico propio (en privadas, el id del
+    // documento lleva prefijo; el id que ve la app es el lógico).
+    function newCatalogRef(name, scope) {
+      const id = doc(personalCollection()).id;
+      return { id, ref: catalogDoc(name, id, scope) };
+    }
+    async function setCatalogDoc(name, id, scope, data) {
+      const payload = scope === 'private'
+        ? { ...data, __neonPrivateKind: name, __neonPrivateId: id }
+        : data;
+      await setDoc(catalogDoc(name, id, scope), payload, { merge: true });
+    }
+    async function deleteCatalogDoc(name, id, scope) {
+      await deleteDoc(catalogDoc(name, id, scope));
+      if (scope === 'private') {
+        // Por si quedaba una copia en la ruta antigua de la v2.
+        try { await deleteDoc(legacyPrivateDoc(name, id)); } catch (e) { /* ruta antigua denegada: no pasa nada */ }
+      }
+    }
     const scopeOfCollection = (col) => (col && col._scope) || (col && col.visibility === 'private' ? 'private' : 'public');
     const activeScope = () => scopeOfCollection(window.appState.collections.find(c => c.id === window.appState.activeCollectionId));
 
@@ -498,15 +528,26 @@
     }
     window.showToast = showToast;
 
-    function showDataError(message) {
+    // Errores por zona: un fallo en privadas nunca tapa la app ni esconde
+    // las públicas; solo deja un aviso discreto en su zona.
+    const dataErrors = { public: '', progress: '', private: '' };
+    function refreshDataErrors() {
       const box = document.getElementById('data-error');
       const text = document.getElementById('data-error-text');
-      if (text) text.textContent = message;
-      if (box) box.classList.remove('hidden-force');
+      const main = dataErrors.public || dataErrors.progress;
+      if (text && main) text.textContent = main;
+      if (box) box.classList.toggle('hidden-force', !main);
+      const notice = document.getElementById('private-notice');
+      if (notice) notice.classList.toggle('hidden-force', !dataErrors.private);
     }
+    function setDataError(zone, message) {
+      dataErrors[zone] = message || '';
+      refreshDataErrors();
+    }
+    function showDataError(message) { setDataError('public', message); }
     function clearDataError() {
-      const box = document.getElementById('data-error');
-      if (box) box.classList.add('hidden-force');
+      dataErrors.public = ''; dataErrors.progress = ''; dataErrors.private = '';
+      refreshDataErrors();
     }
     window.retryData = () => {
       clearDataError();
@@ -765,10 +806,11 @@
           collections: window.appState.collections.map(({ _scope, ...rest }) => rest),
           sections: window.appState.sections.map(({ _scope, ...rest }) => rest),
           items: window.appState.items.map(({ _scope, ...rest }) => rest),
-          ownedItems: ownedSnap.docs.map(d => {
-            const p = Core.normalizeProgress(d.data());
-            return { id: d.id, ownedAt: p.ownedAt, quantity: p.quantity, wishlist: p.wishlist, note: p.note };
-          })
+          ownedItems: Core.splitPersonalDocs(ownedSnap.docs.map(d => ({ id: d.id, data: d.data() })))
+            .progress.map(entry => {
+              const p = Core.normalizeProgress(entry.data);
+              return { id: entry.id, ownedAt: p.ownedAt, quantity: p.quantity, wishlist: p.wishlist, note: p.note };
+            })
         };
         const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -796,19 +838,20 @@
       const scopeByCollection = {};
       backup.collections.forEach(c => { scopeByCollection[c.id] = c.visibility === 'private' ? 'private' : 'public'; });
       for (const col of backup.collections) {
-        await setDoc(catalogDoc('collections', col.id, scopeByCollection[col.id]), stripId(col), { merge: true });
+        await setCatalogDoc('collections', col.id, scopeByCollection[col.id], stripId(col));
       }
       for (const sec of backup.sections) {
-        await setDoc(catalogDoc('sections', sec.id, scopeByCollection[sec.collectionId]), stripId(sec), { merge: true });
+        await setCatalogDoc('sections', sec.id, scopeByCollection[sec.collectionId], stripId(sec));
       }
       for (const item of backup.items) {
-        await setDoc(catalogDoc('items', item.id, scopeByCollection[item.collectionId]), stripId(item), { merge: true });
+        await setCatalogDoc('items', item.id, scopeByCollection[item.collectionId], stripId(item));
       }
       if (mode === 'overwrite') {
         const current = await getDocs(collection(db, 'artifacts', appId, 'users', user.uid, 'owned_items'));
         const keep = new Set(backup.ownedItems.map(o => o.id));
         for (const d of current.docs) {
-          if (!keep.has(d.id)) await deleteDoc(d.ref);
+          // Sobrescribir el progreso nunca borra tus colecciones privadas.
+          if (!keep.has(d.id) && !Core.parsePrivateDocId(d.id) && !d.data().__neonPrivateKind) await deleteDoc(d.ref);
         }
       }
       for (const owned of backup.ownedItems) {
@@ -868,48 +911,80 @@
 
     // Suscripciones a Firebase en Tiempo Real: catálogo público de la
     // comunidad + colecciones privadas del usuario + su progreso personal.
+    // Las privadas y el progreso comparten la ruta personal de siempre
+    // (owned_items); la ruta private_* de la v2 solo se intenta leer por
+    // si algo quedó allí, y si las reglas la deniegan no pasa nada: la app
+    // sigue entera con las públicas y tu progreso.
     function setupDatabaseListeners() {
       clearDatabaseListeners();
+      renderApp(); // la pantalla nunca queda vacía esperando datos
       const userId = window.appState.user.uid;
       const buckets = { collections: {}, sections: {}, items: {} };
       const mergeBucket = (name) => {
-        window.appState[name] = [...(buckets[name].public || []), ...(buckets[name].private || [])];
+        const privates = Core.mergePrivateDocs(buckets[name].legacy || [], buckets[name].private || []);
+        window.appState[name] = [...(buckets[name].public || []), ...privates];
         renderApp();
       };
-      const subscribe = (name, scope, errorText) => onSnapshot(catalogCollection(name, scope), (snap) => {
-        buckets[name][scope] = snap.docs.map(d => ({ id: d.id, _scope: scope, ...d.data() }));
+      const subscribePublic = (name, errorText) => onSnapshot(catalogCollection(name, 'public'), (snap) => {
+        buckets[name].public = snap.docs.map(d => ({ id: d.id, _scope: 'public', ...d.data() }));
+        setDataError('public', '');
         mergeBucket(name);
-      }, (e) => { console.error('Error ' + name + ' ' + scope + ':', e); showDataError(errorText); });
+      }, (e) => {
+        console.error('Error ' + name + ' public:', e);
+        setDataError('public', errorText);
+        renderApp();
+      });
+      const subscribeLegacyPrivate = (name) => onSnapshot(legacyPrivateCollection(name), (snap) => {
+        buckets[name].legacy = snap.docs.map(d => ({ id: d.id, _scope: 'private', ...d.data() }));
+        mergeBucket(name);
+      }, (e) => {
+        // Ruta antigua denegada por las reglas actuales: se ignora en
+        // silencio, las privadas ya viven en la ruta compatible.
+        console.warn('Ruta privada antigua no disponible (' + name + '):', e && e.code);
+        buckets[name].legacy = buckets[name].legacy || [];
+        mergeBucket(name);
+      });
 
       const ownedRef = collection(db, 'artifacts', appId, 'users', userId, 'owned_items');
       const uOwned = onSnapshot(ownedRef, (snap) => {
+        const split = Core.splitPersonalDocs(snap.docs.map(d => ({ id: d.id, data: d.data() })));
         const progress = new Map();
         const owned = new Set();
-        snap.docs.forEach(d => {
-          const p = Core.normalizeProgress(d.data());
-          progress.set(d.id, p);
-          if (p.owned) owned.add(d.id);
+        split.progress.forEach(entry => {
+          const p = Core.normalizeProgress(entry.data);
+          progress.set(entry.id, p);
+          if (p.owned) owned.add(entry.id);
         });
         window.appState.progress = progress;
         window.appState.ownedItems = owned;
-        clearDataError();
+        ['collections', 'sections', 'items'].forEach(name => {
+          buckets[name].private = split.privates[name];
+          mergeBucket(name);
+        });
+        setDataError('progress', '');
+        setDataError('private', '');
         renderApp();
-      }, (e) => { console.error("Error owned:", e); showDataError("No se ha podido cargar tu progreso."); });
+      }, (e) => {
+        console.error("Error owned:", e);
+        setDataError('progress', "No se ha podido cargar tu progreso. Revisa tu conexión e inténtalo otra vez.");
+        setDataError('private', 'privadas no disponibles');
+        renderApp();
+      });
 
       window.appState.listeners.push(
-        subscribe('collections', 'public', 'No se han podido cargar las colecciones públicas. Revisa tu conexión o los permisos e inténtalo otra vez.'),
-        subscribe('sections', 'public', 'No se han podido cargar los tipos públicos.'),
-        subscribe('items', 'public', 'No se han podido cargar los objetos públicos.'),
-        subscribe('collections', 'private', 'No se han podido cargar tus colecciones privadas.'),
-        subscribe('sections', 'private', 'No se han podido cargar tus tipos privados.'),
-        subscribe('items', 'private', 'No se han podido cargar tus objetos privados.'),
+        subscribePublic('collections', 'No se han podido cargar las colecciones públicas. Revisa tu conexión o los permisos e inténtalo otra vez.'),
+        subscribePublic('sections', 'No se han podido cargar los tipos públicos.'),
+        subscribePublic('items', 'No se han podido cargar los objetos públicos.'),
+        subscribeLegacyPrivate('collections'),
+        subscribeLegacyPrivate('sections'),
+        subscribeLegacyPrivate('items'),
         uOwned
       );
 
       // Si la colección restaurada al recargar ya no existe, volver a la lista.
       Promise.all([
         getDocs(catalogCollection('collections', 'public')).catch(() => null),
-        getDocs(catalogCollection('collections', 'private')).catch(() => null)
+        getDocs(ownedRef).catch(() => null)
       ]).then(() => {
         const activeId = window.appState.activeCollectionId;
         if (activeId && !visibleCollections().some(c => c.id === activeId)) {
@@ -1478,8 +1553,8 @@
         return true;
       } catch (err) {
         console.error(errorMessage, err);
-        showDataError(errorMessage + ' Revisa tu conexión e inténtalo otra vez.');
         showToast(errorMessage);
+        showInfoModal('No se ha guardado', '<p>' + errorMessage + '</p><p class="mt-2">Revisa tu conexión y vuelve a intentarlo. Tu cuenta y tus datos siguen como estaban.</p>');
         return false;
       }
     }
@@ -1514,22 +1589,22 @@
               { name, imageUrl, description, category, visibility: 'shared', createdBy: editing.createdBy || user.uid, createdAt: editing.createdAt || new Date().toISOString() }, { merge: true });
             for (const sec of window.appState.sections.filter(x => x.collectionId === editing.id && x._scope === 'private')) {
               const { _scope, id, ...data } = sec;
-              await setDoc(catalogDoc('sections', id, 'public'), data, { merge: true });
-              await deleteDoc(catalogDoc('sections', id, 'private'));
+              await setCatalogDoc('sections', id, 'public', data);
+              await deleteCatalogDoc('sections', id, 'private');
             }
             for (const item of window.appState.items.filter(x => x.collectionId === editing.id && x._scope === 'private')) {
               const { _scope, id, ...data } = item;
-              await setDoc(catalogDoc('items', id, 'public'), data, { merge: true });
-              await deleteDoc(catalogDoc('items', id, 'private'));
+              await setCatalogDoc('items', id, 'public', data);
+              await deleteCatalogDoc('items', id, 'private');
             }
-            await deleteDoc(catalogDoc('collections', editing.id, 'private'));
+            await deleteCatalogDoc('collections', editing.id, 'private');
           } else {
-            await updateDoc(catalogDoc('collections', editing.id, scopeOfCollection(editing)),
+            await setCatalogDoc('collections', editing.id, scopeOfCollection(editing),
               { name, imageUrl, description, category, visibility });
           }
         } else {
-          const newRef = doc(catalogCollection('collections', scope));
-          await setDoc(newRef, {
+          const newRef = newCatalogRef('collections', scope);
+          await setCatalogDoc('collections', newRef.id, scope, {
             name, imageUrl, description, category, visibility,
             createdBy: user.uid, createdAt: new Date().toISOString()
           });
@@ -1537,8 +1612,8 @@
           const auto = document.getElementById('collection-auto-sections');
           if (auto && auto.checked) {
             for (const sectionName of tpl.sections) {
-              const secRef = doc(catalogCollection('sections', scope));
-              await setDoc(secRef, {
+              const secRef = newCatalogRef('sections', scope);
+              await setCatalogDoc('sections', secRef.id, scope, {
                 name: sectionName, collectionId: newRef.id,
                 createdBy: user.uid, createdAt: new Date().toISOString()
               });
@@ -1569,10 +1644,11 @@
       const ok = await writeAction(async () => {
         if (window.appState.editTarget?.type === 'section') {
           const section = window.appState.sections.find(x => x.id === window.appState.editTarget.id);
-          await updateDoc(catalogDoc('sections', window.appState.editTarget.id, section && section._scope), { name });
+          await setCatalogDoc('sections', window.appState.editTarget.id, section && section._scope, { name });
         } else {
-          const newRef = doc(catalogCollection('sections', activeScope()));
-          await setDoc(newRef, { name, collectionId: colId, createdBy: user.uid, createdAt: new Date().toISOString() });
+          const scope = activeScope();
+          const newRef = newCatalogRef('sections', scope);
+          await setCatalogDoc('sections', newRef.id, scope, { name, collectionId: colId, createdBy: user.uid, createdAt: new Date().toISOString() });
         }
       }, 'No se pudo guardar el tipo.');
       if (ok) window.closeModal('modal-section');
@@ -1591,14 +1667,15 @@
       const ok = await writeAction(async () => {
         if (window.appState.editTarget?.type === 'item') {
           const existing = window.appState.items.find(x => x.id === window.appState.editTarget.id);
-          await updateDoc(catalogDoc('items', window.appState.editTarget.id, existing && existing._scope),
+          await setCatalogDoc('items', window.appState.editTarget.id, existing && existing._scope,
             { name, description: desc, imageUrl: img });
         } else {
           const colId = window.appState.activeCollectionId;
           const secId = window.appState.targetSectionId;
           if (!colId || !secId) throw new Error('sin destino');
-          const newRef = doc(catalogCollection('items', activeScope()));
-          await setDoc(newRef, {
+          const scope = activeScope();
+          const newRef = newCatalogRef('items', scope);
+          await setCatalogDoc('items', newRef.id, scope, {
             name, description: desc, imageUrl: img,
             sectionId: secId, collectionId: colId,
             createdBy: user.uid, createdAt: new Date().toISOString()
@@ -1663,8 +1740,8 @@
       if (!user || !source) return;
       const ok = await writeAction(async () => {
         const now = new Date().toISOString();
-        const newColRef = doc(catalogCollection('collections', 'private'));
-        await setDoc(newColRef, {
+        const newColRef = newCatalogRef('collections', 'private');
+        await setCatalogDoc('collections', newColRef.id, 'private', {
           name: (source.name || 'Colección') + ' (mi copia)',
           description: source.description || '',
           imageUrl: source.imageUrl || '',
@@ -1676,16 +1753,16 @@
         });
         const sectionMap = {};
         for (const section of window.appState.sections.filter(s => s.collectionId === source.id)) {
-          const secRef = doc(catalogCollection('sections', 'private'));
+          const secRef = newCatalogRef('sections', 'private');
           sectionMap[section.id] = secRef.id;
-          await setDoc(secRef, {
+          await setCatalogDoc('sections', secRef.id, 'private', {
             name: section.name, collectionId: newColRef.id,
             copiedFrom: section.id, createdBy: user.uid, createdAt: now
           });
         }
         for (const item of window.appState.items.filter(i => i.collectionId === source.id)) {
-          const itemRef = doc(catalogCollection('items', 'private'));
-          await setDoc(itemRef, {
+          const itemRef = newCatalogRef('items', 'private');
+          await setCatalogDoc('items', itemRef.id, 'private', {
             name: item.name, description: item.description || '', imageUrl: item.imageUrl || '',
             sectionId: sectionMap[item.sectionId] || '', collectionId: newColRef.id,
             copiedFrom: item.id, createdBy: user.uid, createdAt: now
@@ -1718,22 +1795,22 @@
       const ok = await writeAction(async () => {
         if (target.type === 'item') {
           const item = window.appState.items.find(i => i.id === target.id);
-          await deleteDoc(catalogDoc('items', target.id, item && item._scope));
+          await deleteCatalogDoc('items', target.id, item && item._scope);
         } else if (target.type === 'section') {
           const section = window.appState.sections.find(x => x.id === target.id);
           for (const itm of window.appState.items.filter(i => i.sectionId === target.id)) {
-            await deleteDoc(catalogDoc('items', itm.id, itm._scope));
+            await deleteCatalogDoc('items', itm.id, itm._scope);
           }
-          await deleteDoc(catalogDoc('sections', target.id, section && section._scope));
+          await deleteCatalogDoc('sections', target.id, section && section._scope);
         } else if (target.type === 'collection') {
           const col = window.appState.collections.find(c => c.id === target.id);
           for (const itm of window.appState.items.filter(i => i.collectionId === target.id)) {
-            await deleteDoc(catalogDoc('items', itm.id, itm._scope));
+            await deleteCatalogDoc('items', itm.id, itm._scope);
           }
           for (const sec of window.appState.sections.filter(s => s.collectionId === target.id)) {
-            await deleteDoc(catalogDoc('sections', sec.id, sec._scope));
+            await deleteCatalogDoc('sections', sec.id, sec._scope);
           }
-          await deleteDoc(catalogDoc('collections', target.id, scopeOfCollection(col)));
+          await deleteCatalogDoc('collections', target.id, scopeOfCollection(col));
           window.appState.activeCollectionId = null;
           saveNavState();
         }

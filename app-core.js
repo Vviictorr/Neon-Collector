@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  var APP_VERSION = 'Neon Collector v2 · 12 dic 2026';
+  var APP_VERSION = 'Neon Collector v2.1 · 12 dic 2026';
   var NAV_KEY = 'neonCollector_nav_v1';
   var FILTER_MODES = ['all', 'owned', 'missing', 'wishlist', 'duplicates'];
   var SORT_MODES = ['name', 'progress', 'recent', 'count'];
@@ -103,6 +103,69 @@
     if (!collection) return false;
     if (collection.visibility !== 'private') return true;
     return !!uid && collection.createdBy === uid;
+  }
+
+  // Las colecciones privadas viven en el espacio personal que la app ya
+  // usaba desde la v1 (users/<uid>/owned_items), con documentos marcados.
+  // Así funcionan con las reglas actuales de Firestore, sin pedir reglas
+  // nuevas ni mezclarlas con el catálogo público. El progreso personal
+  // sigue en documentos sin marcar, con el id del objeto.
+  var PRIVATE_KINDS = ['collections', 'sections', 'items'];
+  var PRIVATE_PREFIX = '__neon_private__';
+
+  function privateDocId(kind, id) {
+    return PRIVATE_PREFIX + kind + '__' + String(id || '');
+  }
+
+  function parsePrivateDocId(docId) {
+    var text = String(docId || '');
+    if (text.indexOf(PRIVATE_PREFIX) !== 0) return null;
+    var rest = text.slice(PRIVATE_PREFIX.length);
+    for (var i = 0; i < PRIVATE_KINDS.length; i++) {
+      var head = PRIVATE_KINDS[i] + '__';
+      if (rest.indexOf(head) === 0 && rest.length > head.length) {
+        return { kind: PRIVATE_KINDS[i], id: rest.slice(head.length) };
+      }
+    }
+    return null;
+  }
+
+  // Separa una lectura de owned_items en progreso y documentos privados.
+  // Acepta la marca en el id o en los campos, para no perder nada si un
+  // documento se escribió a medias.
+  function splitPersonalDocs(docs) {
+    var progress = [];
+    var privates = { collections: [], sections: [], items: [] };
+    (docs || []).forEach(function (entry) {
+      if (!entry || !entry.id) return;
+      var data = entry.data && typeof entry.data === 'object' ? entry.data : {};
+      var parsed = parsePrivateDocId(entry.id);
+      var kind = parsed ? parsed.kind : data.__neonPrivateKind;
+      var logicalId = parsed ? parsed.id : data.__neonPrivateId;
+      if (PRIVATE_KINDS.indexOf(kind) >= 0 && logicalId) {
+        var clean = {};
+        Object.keys(data).forEach(function (key) {
+          if (key !== '__neonPrivateKind' && key !== '__neonPrivateId') clean[key] = data[key];
+        });
+        privates[kind].push(Object.assign({ id: String(logicalId), _scope: 'private' }, clean));
+      } else {
+        progress.push(entry);
+      }
+    });
+    return { progress: progress, privates: privates };
+  }
+
+  // Une dos lecturas privadas (la ruta antigua private_* y la compatible):
+  // manda la compatible, que es donde se escribe ahora.
+  function mergePrivateDocs(legacy, current) {
+    var byId = {};
+    var order = [];
+    (legacy || []).concat(current || []).forEach(function (docData) {
+      if (!docData || !docData.id) return;
+      if (!byId[docData.id]) order.push(docData.id);
+      byId[docData.id] = docData;
+    });
+    return order.map(function (id) { return byId[id]; });
   }
 
   function collectionStats(items, progressMap) {
@@ -279,6 +342,10 @@
     normalizeProgress: normalizeProgress,
     progressOf: progressOf,
     isCollectionVisible: isCollectionVisible,
+    privateDocId: privateDocId,
+    parsePrivateDocId: parsePrivateDocId,
+    splitPersonalDocs: splitPersonalDocs,
+    mergePrivateDocs: mergePrivateDocs,
     collectionStats: collectionStats,
     globalStats: globalStats,
     sortCollections: sortCollections,
