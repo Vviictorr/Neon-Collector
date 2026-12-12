@@ -101,3 +101,127 @@ sin barra de Brave ni del navegador. Rama `mejora-v1`, creada desde
    barra del navegador, y el botón debe decir «App instalada». Probar
    también recargar dentro de una colección con un filtro puesto: debe
    seguir ahí.
+
+## Ronda 2 — 12 dic 2026
+
+Idea de Víctor: app de colecciones de todo tipo (latas de Pringles, latas de
+Monster, monedas de numismática…). Dos tipos de colección, **pública** de
+comunidad y **privada** solo tuya, con opción de **copiar** una colección a
+tu copia privada editable. Rama `mejora-v2`, sin fusionar. Marca
+«Neon Collector v2 · 12 dic 2026», caché `neon-collector-v2`.
+
+### Modelo de comunidad y protección
+
+- **Pública:** catálogo compartido en la ruta de siempre
+  (`artifacts/<projectId>/public/data/...`). Todos la ven, participan
+  marcando su progreso y aportan tipos y objetos. Editar o borrar una
+  colección, tipo u objeto solo se ofrece a quien lo creó: nadie puede
+  quitarle el trabajo a otro desde la app.
+- **Privada:** se guarda en el espacio personal del dueño
+  (`artifacts/<projectId>/users/<uid>/private_collections|private_sections|private_items`),
+  separada del catálogo público, y se edita entera.
+- **Copiar:** «Hacer mi copia privada» duplica colección, tipos y objetos
+  con ids nuevos a tu espacio privado, con tu progreso incluido y campo
+  opcional `copiedFrom`. A tu copia le metes y le quitas lo que quieras sin
+  tocar la pública.
+- Una pública no se puede volver privada de golpe (la comunidad ya
+  participa); para eso está la copia. Una privada sí se puede publicar:
+  se mueve al catálogo conservando ids y progreso.
+- Colecciones antiguas sin campo `visibility` se tratan como públicas,
+  como hasta ahora. Campos nuevos opcionales: `visibility`, `category`,
+  `description`, `copiedFrom` en el catálogo; `quantity`, `wishlist` y
+  `note` en el progreso personal (`owned_items`, documentos antiguos se
+  leen como cantidad 1). `firebaseConfig` intacta (hash comprobado).
+
+### Reglas de Firebase recomendadas (blindaje en servidor)
+
+La interfaz ya protege, pero la seguridad de verdad la dan las reglas de
+Firestore. Sin ver las reglas actuales del proyecto, estas son las que
+harían falta para que nadie borre lo ajeno ni lea privadas ajenas aunque
+manipule el cliente. Hay que pegarlas en Firebase Console → Firestore →
+Reglas, ajustando si el proyecto ya tiene otras:
+
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function isCreator() { return signedIn() && resource.data.createdBy == request.auth.uid; }
+    function createsOwn() { return signedIn() && request.resource.data.createdBy == request.auth.uid; }
+
+    // Catálogo público de la comunidad: todos leen y aportan,
+    // solo quien creó cada cosa puede editarla o borrarla.
+    match /artifacts/{appId}/public/data/{kind}/{docId} {
+      allow read: if signedIn();
+      allow create: if createsOwn();
+      allow update, delete: if isCreator();
+    }
+
+    // Espacio personal: privadas y progreso, solo su dueño.
+    match /artifacts/{appId}/users/{uid}/{kind}/{docId} {
+      allow read, write: if signedIn() && request.auth.uid == uid;
+    }
+  }
+}
+```
+
+Ojo: si las reglas actuales son más abiertas (por ejemplo, escritura para
+cualquier autenticado en la base pública), la protección de la interfaz no
+basta contra alguien que manipule el cliente. Con las reglas de arriba,
+además, conviene activar en Authentication el proveedor **Google** y
+añadir el dominio de GitHub Pages a los dominios autorizados para que el
+botón «Continuar con Google» funcione; si no está activado, la app lo dice
+con un mensaje claro y el acceso con correo sigue funcionando.
+
+### Qué más se cambió
+
+- **Arranque que nunca se queda colgado:** si Firebase o un CDN no
+  responde en 9 segundos, pantalla de error con reintento en vez de
+  loader eterno; errores de datos visibles con botón de reintentar;
+  CSS crítico propio para que acceso y error pinten aunque falle Tailwind.
+- **Acceso fácil:** Continuar con Google, «He olvidado mi contraseña» y
+  errores en español entendibles, con timeout de 20 s.
+- **Crear colecciones de cualquier tipo:** plantillas (latas, monedas,
+  cromos, figuras, videojuegos, libros/cómics, sellos, chapas) con tipos
+  sugeridos que se crean solos, descripción y elección pública/privada.
+- **Progreso de verdad:** tengo/me faltan, repetidos con cantidad,
+  lista de deseos, nota privada por objeto y detalle al tocar la tarjeta.
+- **Buscador y ordenación** en colecciones y objetos; filtros Todos /
+  Tengo / Me faltan / Deseos / Repetidos.
+- **Estadísticas** en Inicio: tu %, colecciones, te faltan, repetidos y
+  la colección que casi completas. Celebración al completar una.
+- **Foto desde el móvil** en colección y objeto: se reduce en el
+  navegador y se guarda en el campo `imageUrl` existente, sin necesitar
+  Firebase Storage. La URL sigue funcionando.
+- **Copia de seguridad v2:** incluye visibilidad, categoría, origen de
+  copia, cantidades, deseos y notas; copias v1 siguen importando. Al
+  importar, las privadas van a tu espacio privado.
+- Editar tipos (antes no se podía), avisos toast y errores de escritura
+  visibles en vez de silenciosos.
+
+### Pruebas
+
+- `node --check` OK en `app-core.js`, `sw.js` y el script inline.
+- Lógica pura en Node: 18/18 (plantillas, progreso antiguo, repetidos,
+  deseos, visibilidad, estadísticas, buscador sin acentos, copia v1/v2).
+- Servidor local 200 en todos los archivos, ninguno a 0 bytes.
+- Chromium real móvil 390×844 y ordenador 1280×800 con Firebase simulado
+  (sin login real): Inicio con estadísticas y distintivos pública/privada,
+  detalle de Pringles con repetidos/deseos/nota, crear con plantillas y
+  elección pública/privada, detalle de objeto, copia privada creada y
+  abierta, y pantalla de sin conexión con reintento. Capturas en
+  `~/workspace/neon-collector-capturas-v2/`.
+- **No probado:** login/Firestore reales ni Google (depende de que el
+  proveedor esté activado en el proyecto), ni las reglas de arriba
+  aplicadas en el proyecto real.
+
+### Pasos para Víctor tras fusionar
+
+1. Cerrar y reabrir la app; en el pie debe poner
+   «Neon Collector v2 · 12 dic 2026».
+2. Crear una colección pública de Pringles y una privada de Monster y
+   comprobar que la privada solo sale en tu cuenta.
+3. Probar «Hacer mi copia privada» en una pública y quitar/añadir cosas
+   en tu copia sin que cambie la pública.
+4. Si quieres blindarlo de verdad, pegar las reglas de Firestore de
+   arriba y activar Google en Authentication.
