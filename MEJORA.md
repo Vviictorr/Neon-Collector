@@ -283,3 +283,37 @@ de reglas de Firebase Console.
   ruta compatible. También con privadas funcionando.
 - **No probado:** Firestore real con las reglas de Víctor (sin sus
   credenciales); la denegación se simuló tal como se vio en su captura.
+
+## Arreglo v2.2 — 12 dic 2026
+
+Con su cuenta antigua salía «No se han podido cargar los objetos
+públicos» y todo a 0. Diagnóstico comparando con la v1: las rutas y
+consultas públicas y personales de la v2 son **idénticas** a las de la
+v1 (`artifacts/<projectId>/public/data/{collections,sections,items}` y
+`artifacts/<projectId>/users/<uid>/owned_items`), sin `collectionGroup`
+ni `where`/`orderBy` que exijan índices. Si Firestore deniega también
+esas rutas, la causa está en las reglas del proyecto (probablemente las
+de prueba caducadas), no en una consulta nueva. En la v1 ese error solo
+iba a consola; por eso parecía que «ni funcionaba» sin decir nada.
+
+Arreglo: el aviso enseña el código de error de Firebase
+(`permission-denied`) y, si el acceso está denegado, la app entra en
+**modo local en este dispositivo**: se puede crear, editar, copiar,
+marcar progreso y exportar copia; todo queda en `localStorage` por
+cuenta. Al pulsar «Reintentar» tras arreglar las reglas, lo guardado en
+el dispositivo se sube solo a Firebase y se vuelve al modo normal.
+Marca «Neon Collector v2.2 · 12 dic 2026», caché `neon-collector-v2-2`.
+
+### Para que vuelva la nube (lo tiene que hacer Víctor, 2 minutos)
+
+1. Entrar en https://console.firebase.google.com/ con su cuenta y abrir
+   el proyecto **neon-collector-15fe6**.
+2. Menú izquierdo: **Compilación → Firestore Database → pestaña Reglas**.
+3. Borrar lo que haya y pegar las reglas de «Reglas de Firebase
+   recomendadas» de la sección v2 de este documento.
+4. Pulsar **Publicar**.
+5. Volver a la app y pulsar **Reintentar**: lo creado en el dispositivo
+   se sube solo.
+
+Sin ese paso la app sigue usable en modo local, pero las colecciones
+públicas de la comunidad no se comparten entre dispositivos.

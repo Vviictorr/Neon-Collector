@@ -4,7 +4,7 @@
 (function (global) {
   'use strict';
 
-  var APP_VERSION = 'Neon Collector v2.1 · 12 dic 2026';
+  var APP_VERSION = 'Neon Collector v2.2 · 12 dic 2026';
   var NAV_KEY = 'neonCollector_nav_v1';
   var FILTER_MODES = ['all', 'owned', 'missing', 'wishlist', 'duplicates'];
   var SORT_MODES = ['name', 'progress', 'recent', 'count'];

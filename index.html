@@ -246,7 +246,7 @@
         </button>
         <input id="backup-file" type="file" accept="application/json,.json" class="hidden-force" />
       </div>
-      <p class="text-xs text-gray-500">Versión de la app: <span id="app-version-label" class="font-bold text-gray-300">Neon Collector v2.1 · 12 dic 2026</span></p>
+      <p class="text-xs text-gray-500">Versión de la app: <span id="app-version-label" class="font-bold text-gray-300">Neon Collector v2.2 · 12 dic 2026</span></p>
     </footer>
 
   </div>
@@ -501,13 +501,102 @@
       const id = doc(personalCollection()).id;
       return { id, ref: catalogDoc(name, id, scope) };
     }
+    // Modo local de emergencia: las rutas públicas y personales son las
+    // mismas que en la v1; si Firestore deniega también esas, son sus
+    // reglas (p. ej. caducadas), no una consulta nueva. Para que la app
+    // siga usable, se guarda en este dispositivo y se sube solo cuando
+    // las reglas vuelvan a permitirlo (botón Reintentar).
+    let localMode = false;
+    let migratingLocal = false;
+    let localData = null;
+    const localKey = () => 'neonCollector_local_v1:' + (uid() || 'anon');
+    function loadLocalData() {
+      try {
+        const raw = JSON.parse(localStorage.getItem(localKey()) || 'null');
+        if (raw && Array.isArray(raw.collections)) return raw;
+      } catch (e) {}
+      return { collections: [], sections: [], items: [], progress: {} };
+    }
+    function saveLocalData() {
+      try { localStorage.setItem(localKey(), JSON.stringify(localData)); } catch (e) {}
+    }
+    function applyLocalData() {
+      if (!localData) localData = loadLocalData();
+      window.appState.collections = localData.collections;
+      window.appState.sections = localData.sections;
+      window.appState.items = localData.items;
+      const progress = new Map(); const owned = new Set();
+      Object.entries(localData.progress || {}).forEach(([id, data]) => {
+        const p = Core.normalizeProgress(data);
+        progress.set(id, p); if (p.owned) owned.add(id);
+      });
+      window.appState.progress = progress;
+      window.appState.ownedItems = owned;
+      renderApp();
+    }
+    function enableLocalMode(err) {
+      if (localMode) return;
+      localMode = true;
+      localData = loadLocalData();
+      applyLocalData();
+      const code = (err && err.code) || 'permission-denied';
+      setDataError('public', 'Firebase ha denegado el acceso a los datos (' + code + '). ' +
+        'Las rutas son las mismas que en la versión que funcionaba: son las reglas de Firestore de tu proyecto, ' +
+        'probablemente caducadas. Mientras tanto puedes usar la app: todo se guarda en este dispositivo y se subirá ' +
+        'solo cuando las reglas lo permitan y pulses Reintentar.');
+      setDataError('private', '');
+      setDataError('progress', '');
+    }
+    async function migrateLocalData() {
+      if (!localData) return;
+      const has = localData.collections.length || localData.sections.length ||
+        localData.items.length || Object.keys(localData.progress || {}).length;
+      if (!has) { localMode = false; setupDatabaseListeners(); return; }
+      for (const name of ['collections', 'sections', 'items']) {
+        for (const entry of localData[name]) {
+          const { id, _scope, ...data } = entry;
+          const payload = _scope === 'private'
+            ? { ...data, __neonPrivateKind: name, __neonPrivateId: id } : data;
+          await setDoc(catalogDoc(name, id, _scope || 'public'), payload, { merge: true });
+        }
+      }
+      for (const [id, data] of Object.entries(localData.progress || {})) {
+        await setDoc(doc(db, 'artifacts', appId, 'users', uid(), 'owned_items', id), data, { merge: true });
+      }
+      localStorage.removeItem(localKey());
+      localData = null; localMode = false;
+      showToast('Datos de este dispositivo subidos a Firebase.');
+      setupDatabaseListeners();
+    }
+    async function writeProgressDoc(itemId, data) {
+      if (localMode) {
+        if (!localData) localData = loadLocalData();
+        if (data) localData.progress[itemId] = data; else delete localData.progress[itemId];
+        saveLocalData(); applyLocalData(); return;
+      }
+      const ref = doc(db, 'artifacts', appId, 'users', uid(), 'owned_items', itemId);
+      if (data) await setDoc(ref, data, { merge: true }); else await deleteDoc(ref);
+    }
     async function setCatalogDoc(name, id, scope, data) {
+      if (localMode) {
+        if (!localData) localData = loadLocalData();
+        const list = localData[name];
+        const i = list.findIndex(x => x.id === id);
+        const entry = { ...(i >= 0 ? list[i] : {}), ...data, id, _scope: scope || 'public' };
+        if (i >= 0) list[i] = entry; else list.push(entry);
+        saveLocalData(); applyLocalData(); return;
+      }
       const payload = scope === 'private'
         ? { ...data, __neonPrivateKind: name, __neonPrivateId: id }
         : data;
       await setDoc(catalogDoc(name, id, scope), payload, { merge: true });
     }
     async function deleteCatalogDoc(name, id, scope) {
+      if (localMode) {
+        if (!localData) localData = loadLocalData();
+        localData[name] = localData[name].filter(x => x.id !== id);
+        saveLocalData(); applyLocalData(); return;
+      }
       await deleteDoc(catalogDoc(name, id, scope));
       if (scope === 'private') {
         // Por si quedaba una copia en la ruta antigua de la v2.
@@ -798,7 +887,8 @@
       const user = window.appState.user;
       if (!user) return;
       try {
-        const ownedSnap = await getDocs(collection(db, 'artifacts', appId, 'users', user.uid, 'owned_items'));
+        const ownedSnap = localMode ? { docs: [] }
+          : await getDocs(collection(db, 'artifacts', appId, 'users', user.uid, 'owned_items'));
         const backup = {
           app: 'neon-collector',
           version: 2,
@@ -806,11 +896,14 @@
           collections: window.appState.collections.map(({ _scope, ...rest }) => rest),
           sections: window.appState.sections.map(({ _scope, ...rest }) => rest),
           items: window.appState.items.map(({ _scope, ...rest }) => rest),
-          ownedItems: Core.splitPersonalDocs(ownedSnap.docs.map(d => ({ id: d.id, data: d.data() })))
-            .progress.map(entry => {
-              const p = Core.normalizeProgress(entry.data);
-              return { id: entry.id, ownedAt: p.ownedAt, quantity: p.quantity, wishlist: p.wishlist, note: p.note };
-            })
+          ownedItems: localMode
+            ? [...window.appState.progress.entries()].map(([id, p]) =>
+                ({ id, ownedAt: p.ownedAt, quantity: p.quantity, wishlist: p.wishlist, note: p.note }))
+            : Core.splitPersonalDocs(ownedSnap.docs.map(d => ({ id: d.id, data: d.data() })))
+              .progress.map(entry => {
+                const p = Core.normalizeProgress(entry.data);
+                return { id: entry.id, ownedAt: p.ownedAt, quantity: p.quantity, wishlist: p.wishlist, note: p.note };
+              })
         };
         const blob = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
         const url = URL.createObjectURL(blob);
@@ -846,7 +939,7 @@
       for (const item of backup.items) {
         await setCatalogDoc('items', item.id, scopeByCollection[item.collectionId], stripId(item));
       }
-      if (mode === 'overwrite') {
+      if (mode === 'overwrite' && !localMode) {
         const current = await getDocs(collection(db, 'artifacts', appId, 'users', user.uid, 'owned_items'));
         const keep = new Set(backup.ownedItems.map(o => o.id));
         for (const d of current.docs) {
@@ -854,12 +947,12 @@
           if (!keep.has(d.id) && !Core.parsePrivateDocId(d.id) && !d.data().__neonPrivateKind) await deleteDoc(d.ref);
         }
       }
+      if (mode === 'overwrite' && localMode && localData) localData.progress = {};
       for (const owned of backup.ownedItems) {
-        await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'owned_items', owned.id),
-          {
-            ownedAt: owned.ownedAt || new Date().toISOString(),
-            quantity: owned.quantity, wishlist: owned.wishlist, note: owned.note
-          }, { merge: true });
+        await writeProgressDoc(owned.id, {
+          ownedAt: owned.ownedAt || new Date().toISOString(),
+          quantity: owned.quantity, wishlist: owned.wishlist, note: owned.note
+        });
       }
     }
 
@@ -926,12 +1019,22 @@
         renderApp();
       };
       const subscribePublic = (name, errorText) => onSnapshot(catalogCollection(name, 'public'), (snap) => {
+        if (localMode) {
+          // Las reglas ya permiten: subir lo guardado en el dispositivo.
+          if (!migratingLocal) {
+            migratingLocal = true;
+            migrateLocalData().catch(err => console.error('Migración local:', err))
+              .finally(() => { migratingLocal = false; });
+          }
+          return;
+        }
         buckets[name].public = snap.docs.map(d => ({ id: d.id, _scope: 'public', ...d.data() }));
         setDataError('public', '');
         mergeBucket(name);
       }, (e) => {
         console.error('Error ' + name + ' public:', e);
-        setDataError('public', errorText);
+        if (e && e.code === 'permission-denied') { enableLocalMode(e); return; }
+        setDataError('public', errorText + ' (código: ' + ((e && e.code) || 'desconocido') + ')');
         renderApp();
       });
       const subscribeLegacyPrivate = (name) => onSnapshot(legacyPrivateCollection(name), (snap) => {
@@ -947,6 +1050,7 @@
 
       const ownedRef = collection(db, 'artifacts', appId, 'users', userId, 'owned_items');
       const uOwned = onSnapshot(ownedRef, (snap) => {
+        if (localMode) return;
         const split = Core.splitPersonalDocs(snap.docs.map(d => ({ id: d.id, data: d.data() })));
         const progress = new Map();
         const owned = new Set();
@@ -966,7 +1070,8 @@
         renderApp();
       }, (e) => {
         console.error("Error owned:", e);
-        setDataError('progress', "No se ha podido cargar tu progreso. Revisa tu conexión e inténtalo otra vez.");
+        if (e && e.code === 'permission-denied') { enableLocalMode(e); return; }
+        setDataError('progress', "No se ha podido cargar tu progreso. Revisa tu conexión e inténtalo otra vez. (código: " + ((e && e.code) || 'desconocido') + ")");
         setDataError('private', 'privadas no disponibles');
         renderApp();
       });
@@ -1700,16 +1805,15 @@
       const current = progressOf(itemId);
       const next = { ...current, ...patch };
       const ok = await writeAction(async () => {
-        const ref = doc(db, 'artifacts', appId, 'users', user.uid, 'owned_items', itemId);
         if (next.quantity <= 0 && !next.wishlist && !next.note) {
-          await deleteDoc(ref);
+          await writeProgressDoc(itemId, null);
         } else {
-          await setDoc(ref, {
+          await writeProgressDoc(itemId, {
             ownedAt: next.ownedAt || new Date().toISOString(),
             quantity: next.quantity,
             wishlist: !!next.wishlist,
             note: next.note || ''
-          }, { merge: true });
+          });
         }
       }, 'No se pudo guardar tu progreso.');
       if (ok && item && before && !before.complete) {
@@ -1769,10 +1873,10 @@
           });
           const p = progressOf(item.id);
           if (p.quantity > 0 || p.wishlist || p.note) {
-            await setDoc(doc(db, 'artifacts', appId, 'users', user.uid, 'owned_items', itemRef.id), {
+            await writeProgressDoc(itemRef.id, {
               ownedAt: p.ownedAt || now, quantity: p.quantity,
               wishlist: p.wishlist, note: p.note
-            }, { merge: true });
+            });
           }
         }
         window.appState.activeCollectionId = newColRef.id;
