@@ -1,7 +1,7 @@
 // Neon Collector — service worker
 // Regla de cada ronda: subir CACHE y la marca visible de versión en la app,
 // o el móvil puede seguir sirviendo la versión vieja sin forma de saberlo.
-const CACHE = 'neon-collector-v2';
+const CACHE = 'neon-collector-v2-1';
 const LOCAL_FILES = ['./', './index.html', './app-core.js', './manifest.json', './icon.svg'];
 
 self.addEventListener('install', (event) => {
